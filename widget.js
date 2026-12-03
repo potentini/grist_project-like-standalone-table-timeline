@@ -2276,6 +2276,7 @@
     return (!node.startDate || writableDate(node,'start')) && (!node.endDate || writableDate(node,'end')) && !!(node.startDate||node.endDate);
   }
   let touchArmedId = null, pendingTouch = null, touchEditorPinned = false, ignoredTouchPointer = null;
+  let skipTouchEditorClick = false;
   function syncTouchState() {
     document.querySelectorAll('.gantt-bar,.gantt-milestone').forEach(element=>{
       const armed=allowEditing && element.dataset.nodeId===touchArmedId;
@@ -2308,12 +2309,28 @@
     } else {pending.moved=true;clearTimeout(pending.timer);}
   }
   function pendingTouchEnd(event) {
-    const pending=pendingTouch;if(!pending||event.pointerId!==pending.event.pointerId)return;
-    clearPendingTouch();suppressTimelineClickUntil=Date.now()+700;
-    if(!pending.long&&!pending.moved){const node=nodeById.get(pending.element.dataset.nodeId);if(node)openTouchEditor(node,event);}
+    const pending = pendingTouch;
+    if (!pending || event.pointerId !== pending.event.pointerId) return;
+    clearPendingTouch();
+    suppressTimelineClickUntil = Date.now() + 700;
+    if (pending.long || pending.moved) return;
+    const node = nodeById.get(pending.element.dataset.nodeId);
+    if (!node) return;
+    skipTouchEditorClick = true;
+    openTouchEditor(node, event);
   }
   function pendingTouchCancel(event) { if(pendingTouch?.event.pointerId===event.pointerId)clearPendingTouch(); }
+  document.addEventListener("click", event => {
+    if (!skipTouchEditorClick || !event.detail) return;
+    skipTouchEditorClick = false;
+    // The browser may dispatch the tap's click on the editor after it opens under the finger.
+    if (tooltipEl.contains(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
   document.addEventListener('pointerdown',event=>{
+    skipTouchEditorClick = false;
     if(tooltipEl?.contains(event.target))return;
     if(touchEditorPinned)hideTooltip();
     if(event.pointerType==='mouse')return;

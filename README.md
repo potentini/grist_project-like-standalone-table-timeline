@@ -4,6 +4,8 @@ Widget autonome de planification issu de [grist_project-like](https://github.com
 
 ## Installation dans Grist
 
+Pour publier le widget, activez **Settings → Pages → Deploy from a branch** dans le dépôt GitHub et sélectionnez **main** et **/(root)**.
+
 1. Ajoutez un **Widget personnalisé** dans votre document Grist et sélectionnez une table comme source de la vue. Pour piloter le contenu depuis cette vue, choisissez la table du niveau 1.
 2. Saisissez l’URL `https://potentini.github.io/grist_project-like-standalone-table-timeline/` et accordez l’accès **Complet**. Le widget utilise cet accès pour lire les tables configurées. Le bouton **Édition** active les commandes de modification, selon vos droits dans Grist.
 3. Dans **Mapping**, choisissez la **Table source** et la colonne **Titre** du **Niveau 1**. Le tableau est utilisable avec ces deux réglages. Le mapping est enregistré dans les options Grist de ce widget.

@@ -1,0 +1,55 @@
+.workspace-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  color: #23334a;
+  background: #fff;
+  border-bottom: 1px solid #dbe1eb;
+  font: 14px/1.35 system-ui, sans-serif;
+}
+.workspace-header > nav, .workspace-commands {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.workspace-header > nav {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0;
+  margin: 0;
+}
+.workspace-header > nav > * { flex: 0 0 auto; }
+.workspace-header .workspace-commands { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; margin: 0 0 0 auto; }
+.workspace-header > nav :is(button,a,span), .workspace-header .workspace-commands button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #ccd5e2;
+  border-radius: 6px;
+  box-shadow: none;
+  background: #fff;
+  color: #23334a;
+  font: 500 13px/1.35 system-ui, sans-serif;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.workspace-header > nav :is(button,a):hover, .workspace-header .workspace-commands button:hover { background: #edf1ff; }
+.workspace-header > nav :is(.active,[aria-current="page"]), .workspace-header .workspace-commands [aria-pressed="true"] {
+  background: #edf1ff;
+  color: #3730a3;
+  border-color: #a7b3ed;
+}
+@media (pointer: coarse) {
+  .workspace-header > nav :is(button,a,span), .workspace-header .workspace-commands button { min-height: 38px; }
+}
+@media (max-width: 700px) {
+  .workspace-header { padding-inline: 8px; }
+
+}

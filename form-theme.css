@@ -1,0 +1,52 @@
+/* Native controls and dialogs use the same light surfaces as the widget,
+   even when Grist or the operating system requests a dark color scheme. */
+:root { color-scheme: light; }
+dialog { color: #23334a; background-color: #fff; }
+button {
+  color: #23334a;
+  background-color: #fff;
+  -webkit-text-fill-color: currentColor;
+}
+
+/* Forms keep dark text on white backgrounds, regardless of the system theme. */
+input,
+select,
+textarea,
+select option {
+  color: #23334a !important;
+  background-color: #fff !important;
+  -webkit-text-fill-color: #23334a !important;
+  caret-color: #23334a;
+  color-scheme: light;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #64748b !important;
+  -webkit-text-fill-color: #64748b !important;
+  opacity: 1;
+}
+input:autofill {
+  -webkit-text-fill-color: #23334a !important;
+  box-shadow: 0 0 0 1000px #fff inset !important;
+}
+.reference-options {
+  background: #fff !important;
+  color: #23334a !important;
+  color-scheme: light;
+}
+.reference-options > [role="option"],
+.reference-options > [role="option"]:hover,
+.reference-options > .active {
+  color: #23334a !important;
+  background: #fff !important;
+}
+.reference-options > [aria-selected="true"] {
+  font-weight: 600;
+}
+.reference-options > [role="option"]:hover,
+.reference-options > .active {
+  text-decoration: underline;
+}
+.reference-options .muted {
+  color: #64748b;
+}

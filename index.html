@@ -1217,7 +1217,7 @@
       .touch-editor [data-touch-close] { display:block; float:right; padding:2px 7px; margin:0 0 5px 6px; }
     </style>
     <link rel="stylesheet" href="form-theme.css?v=20261114-control-contrast" />
-    <link rel="stylesheet" href="timeline-layout.css?v=20261203-standalone" />
+    <link rel="stylesheet" href="timeline-layout.css?v=20261203-reference-order-and-palette" />
     <link rel="stylesheet" href="workspace-header.css?v=20261202-inline-commands" />
   </head>
 
@@ -1274,6 +1274,7 @@
         <summary>Affichage</summary>
         <div class="display-options">
           <div class="control"><label for="colorFieldSelect">Couleur par</label><select id="colorFieldSelect"></select></div>
+          <button class="btn btn-small" id="nextPalette" type="button">Palette suivante</button>
           <label><input id="timelineShowClosed" type="checkbox" /> Afficher terminés et annulés</label>
           <div class="timeline-sort-control">
             <label for="projectSortSelect">Niveau 1</label><select id="projectSortSelect"></select>
@@ -1354,8 +1355,8 @@
     <div class="toast-container" id="toastContainer"></div>
     <div class="drag-bubble" id="dragBubble"></div>
 
-    <script src="hierarchy-sort.js?v=20261113-sorting"></script>
+    <script src="hierarchy-sort.js?v=20261203-grist-order"></script>
     <script src="status-catalog.js?v=20261202-plain-status"></script>
-    <script src="widget.js?v=20261203-touch-editor"></script>
+    <script src="widget.js?v=20261203-reference-order-and-palette"></script>
   </body>
 </html>

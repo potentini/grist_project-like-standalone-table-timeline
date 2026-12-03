@@ -17,6 +17,10 @@ Ouvrez **Niveaux 2 et 3 (facultatifs)** dans **Mapping**. Pour chaque niveau ajo
 
 Vous pouvez aussi associer les colonnes de statut, de responsable et d’avancement, et ajouter vos propres colonnes au tableau. Le statut détermine par défaut la couleur de la timeline. Le menu **Affichage** permet de choisir un autre critère ou de réafficher les éléments terminés et annulés.
 
+Les références simples et multiples utilisent les colonnes d’affichage de Grist. Cliquez sur l’en-tête d’un champ ajouté pour trier les éléments d’un même parent ou du même niveau racine. Un deuxième clic inverse le tri et un troisième rétablit l’ordre précédent.
+
+Le widget applique les filtres de la vue Grist sur sa table source. Avec **Ordre Grist**, il reprend aussi son tri pour cette table, en conservant la hiérarchie. Dans **Affichage**, le bouton **Palette suivante** alterne quatre palettes adaptées au daltonisme. La palette Okabe–Ito reprend les couleurs définies dans la table des statuts lorsqu’elles sont disponibles.
+
 Sur écran large, la vue combinée aligne le tableau et la timeline côte à côte. Sur écran étroit, elle les empile et laisse les modes **Table** et **Timeline** disponibles séparément. Sur un écran tactile, en mode **Édition**, touchez un élément planifié pour modifier ses données ou faites un appui long pour engager un déplacement ou un ajustement de dates.
 
 ## Test local

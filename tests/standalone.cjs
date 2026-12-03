@@ -3,6 +3,7 @@ const { chromium } = require("playwright");
 
 function installFixture() {
   const view = new URLSearchParams(location.search).get("widget") || "planning";
+  const advanced = view === "references";
   const storageKey = "grist-options:" + view;
   let options = JSON.parse(sessionStorage.getItem(storageKey) || "{}");
   let notifyOptions, notifyRecords;
@@ -24,14 +25,44 @@ function installFixture() {
     Livrables: [{ id: 1, Titre: "Rédiger", Items: ["L", 1, 4], DateDebut: Date.UTC(2026, 11, 10) / 1000 }],
     Étapes: [{ id: 1, Titre: "Relire", Livrable: 1, DateFin: Date.UTC(2026, 11, 11) / 1000 }],
   };
+  if (advanced) {
+    tables.push({ id: 4, tableId: "Equipe" });
+    cols.push(
+      { id: 20, parentId: 4, colId: "Code", label: "Code", type: "Text" },
+      { id: 21, parentId: 4, colId: "Nom_public", label: "Nom public", type: "Text" },
+      { id: 22, parentId: 1, colId: "Responsable", label: "Responsable", type: "Ref:Equipe", visibleCol: 21, displayCol: 23 },
+      { id: 23, parentId: 1, colId: "gristHelper_Display_1", type: "Any", isFormula: true },
+      { id: 24, parentId: 1, colId: "Intervenants", type: "RefList:Equipe", visibleCol: 21 },
+      { id: 25, parentId: 1, colId: "Poids", label: "Poids", type: "Numeric" },
+    );
+    db.Equipe = [{ id: 2, Code: "ABC", Nom_public: "Zoé Legrand" }, { id: 8, Code: "ZZZ", Nom_public: "Amine Petit" }];
+    Object.assign(db.Items[0], { Responsable: 2, gristHelper_Display_1: "Zoé affichée", Intervenants: ["r", "Equipe", [2, 8]], Poids: 2 });
+    Object.assign(db.Items[3], { Responsable: 8, Intervenants: ["L", 8], Poids: 10 });
+    db.Livrables.push({ id: 2, Titre: "Hors filtre", Items: ["L", 1], DateDebut: Date.UTC(2026, 11, 13) / 1000 });
+    options.directMapping ??= { levels: { 1: {
+      tableId: "Items", nameCol: "Nom", endCol: "Calendrier", statusCol: "Statut", responsibleCol: "Responsable",
+      extraFields: [
+        { id: "owner", label: "Pilote", colId: "Responsable" },
+        { id: "team", label: "Équipe", colId: "Intervenants" },
+        { id: "weight", label: "Poids", colId: "Poids" },
+      ],
+    } } };
+    options.uiState ??= { viewMode: "table", tableVisibleFields: ["name", "extra:owner", "extra:team", "extra:weight"] };
+  }
   window.fetches = [];
   window.writes = [];
-  window.linkItems = ids => notifyRecords(db.Items.filter(row => ids.includes(row.id)));
+  window.renameCollaborator = () => { db.Equipe[1].Nom_public = "Amine renommé"; };
+  let selectedTable = "Items";
+  window.linkLevel = (table, ids) => {
+    selectedTable = table;
+    return notifyRecords(ids.map(id => db[table].find(row => row.id === id)));
+  };
+  window.linkItems = ids => linkLevel("Items", ids);
   window.grist = {
     ready(config) { window.gristConfig = config; },
     onOptions(callback) { notifyOptions = callback; callback(options); },
-    onRecords(callback) { notifyRecords = callback; callback(structuredClone(db.Items)); },
-    selectedTable: { async getTableId() { return "Items"; } },
+    onRecords(callback, fetchOptions) { window.fetchOptions = fetchOptions; notifyRecords = callback; callback(structuredClone(db.Items)); },
+    selectedTable: { async getTableId() { return selectedTable; } },
     async setOption(key, value) {
       options = { ...options, [key]: structuredClone(value) };
       sessionStorage.setItem(storageKey, JSON.stringify(options));
@@ -145,9 +176,86 @@ function installFixture() {
       await row("L1:src:Items:4").waitFor();
       await page.goto(new URL("?widget=second", origin).href);
       await table.getByText("Dans Mapping, choisissez la table du niveau 1.").waitFor();
+      await page.goto(new URL("?widget=references", origin).href);
+      const first = row("L1:src:Items:1"), fourth = row("L1:src:Items:4");
+      await first.getByText("Zoé affichée", { exact: true }).waitFor();
+      await first.getByText("Zoé Legrand, Amine Petit", { exact: true }).waitFor();
+      await fourth.getByText("Amine Petit", { exact: true }).first().waitFor();
+      assert.equal(await table.locator(".table-level-label").count(), 0);
+      assert.equal(await page.evaluate(() => fetchOptions.expandRefs), false);
+      const ids = () => table.locator("tbody tr").evaluateAll(rows => rows.map(row => row.dataset.nodeId));
+      const natural = ["L1:src:Items:1", "L1:src:Items:4"];
+      const reverse = [...natural].reverse();
+      const checkOrder = order => page.waitForFunction(
+        expected => JSON.stringify([...document.querySelectorAll(".hierarchy-table tbody tr")].map(row => row.dataset.nodeId)) === JSON.stringify(expected),
+        order
+      );
+      assert.deepEqual(await ids(), natural);
+      const pilot = table.locator('[data-sort-extra="extra:owner"]');
+      await pilot.click();
+      assert.deepEqual(await ids(), reverse);
+      await pilot.click();
+      assert.deepEqual(await ids(), natural);
+      await pilot.click();
+      const weight = table.locator('[data-sort-extra="extra:weight"]');
+      await weight.click();
+      assert.deepEqual(await ids(), natural);
+      await weight.click();
+      assert.deepEqual(await ids(), reverse);
+      await weight.click();
+      await page.evaluate(() => linkItems([4, 1]));
+      await checkOrder(reverse);
+      await view("timeline").click();
+      assert.equal(await page.locator("#taskList .table-level-label").count(), 0);
+      const colors = new Set();
+      await page.locator(".planning-display summary").click();
+      const palette = page.locator("#nextPalette");
+      const bar = page.locator('.gantt-milestone[data-node-id="L1:src:Items:1"]');
+      for (let cycle = 0; cycle < 4; cycle++) {
+        colors.add(await bar.evaluate(el => el.style.background));
+        await palette.click();
+      }
+      assert.equal(colors.size, 4);
+      await palette.click();
+      await page.reload();
+      await bar.waitFor();
+      assert.match(await palette.getAttribute("aria-label"), /Paul Tol · Bright/);
+      await view("table").click();
+      await page.evaluate(() => linkItems([4]));
+      await checkOrder([natural[1]]);
+      await page.evaluate(() => linkItems([]));
+      await table.getByText("Aucun élément à afficher.").waitFor();
+      await page.evaluate(() => linkItems([1, 4]));
+      await checkOrder(natural);
+      if (width === 1440) {
+        await page.evaluate(() => renameCollaborator());
+        await page.locator("#timelineRefresh").click();
+        await fourth.getByText("Amine renommé", { exact: true }).first().waitFor();
+        await page.locator("#toggleDateEditBtn").click();
+        const ownerSelect = fourth.locator('select[data-field="extra:owner"]');
+        assert.equal(await ownerSelect.locator("option:checked").innerText(), "Amine renommé");
+        await ownerSelect.selectOption({ label: "Zoé Legrand" });
+        await page.waitForFunction(() => writes.some(write => write.fields?.Responsable === 2));
+        await page.locator("#toggleDateEditBtn").click();
+        await option.click();
+        await mapping.locator("summary").click();
+        await map(2, "tableId").selectOption("Livrables");
+        await map(2, "parentCol").selectOption("Items");
+        await option.click();
+        await row("L2:src:Livrables:2").waitFor();
+        await page.evaluate(() => linkLevel("Livrables", [2, 1]));
+        await page.waitForFunction(() => {
+          const ids = [...document.querySelectorAll(".hierarchy-table tbody tr")].map(row => row.dataset.nodeId);
+          const first = ids.indexOf("L2:src:Livrables:2");
+          return first >= 0 && first + 1 === ids.indexOf("L2:src:Livrables:1");
+        });
+        await page.evaluate(() => linkLevel("Livrables", [1]));
+        await row("L2:src:Livrables:2").waitFor({ state: "detached" });
+        await row("L2:src:Livrables:1").waitFor();
+      }
       assert.deepEqual(errors, []);
       await context.close();
     }
-    console.log("PASS standalone: one to three levels, optional dates, edit, touch, filtering, and per-widget mapping persistence");
+    console.log("PASS standalone: hierarchy, edit, touch, reference labels, column sorting, palettes, native filters and ordering, and per-widget persistence");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

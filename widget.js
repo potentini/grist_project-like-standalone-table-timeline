@@ -7,10 +7,11 @@
     all: { key: "all", spanDays: null }
   };
 
-  const PALETTE = [
-    "#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7",
-    "#56B4E9", "#F0E442", "#111827", "#4C9A2A", "#8B5CF6",
-    "#0EA5E9", "#DC2626"
+  const PALETTES = [
+    { name: "Okabe–Ito", colors: ["#000000", "#0072B2", "#E69F00", "#56B4E9", "#D55E00", "#009E73", "#CC79A7", "#F0E442"] },
+    { name: "Paul Tol · Bright", colors: ["#BBBBBB", "#4477AA", "#CCBB44", "#66CCEE", "#EE6677", "#228833", "#AA3377"] },
+    { name: "Paul Tol · High contrast", colors: ["#000000", "#004488", "#DDAA33", "#BB5566"] },
+    { name: "Cividis", colors: ["#00224E", "#384670", "#666970", "#958E78", "#C7B56C", "#FEE838"] },
   ];
 
   const LEVELS = [
@@ -72,6 +73,7 @@
   let visibleStart = null;
   let visibleEnd = null;
   let colorField = "status";
+  let paletteIndex = 0;
   let labelsVisible = true;
   let compactChildren = false;
   let allowEditing = false;
@@ -89,6 +91,8 @@
   let tableSelectionAnchor = null;
   let timelineSortField = "default";
   let hierarchySort = HierarchySort.normalize();
+  let extraSort = null;
+  let nativeRowOrder = new Map();
   let tableVisibleFields = [...TABLE_DEFAULT_VISIBLE_FIELDS];
   let tableTitleWidth = TABLE_TITLE_WIDTH.initial;
   let tableColumnFilters = {};
@@ -113,6 +117,7 @@
   let directBuildConfigSignature = null;
   const tableMetaCache = new Map();
   const refOptionsCache = new Map();
+  const referenceRows = new Map();
   const tooltipState = { nodeId: null, editingField: null, draftValue: null, forceRefresh: false };
   let tooltipHideTimer = null;
 
@@ -130,6 +135,7 @@
   const timelineBodyEl = document.getElementById("timelineBody");
   const currentPeriodEl = document.getElementById("currentPeriod");
   const colorFieldSelect = document.getElementById("colorFieldSelect");
+  const paletteButton = document.getElementById("nextPalette");
   const toastContainer = document.getElementById("toastContainer");
   const tooltipEl = document.getElementById("tooltip");
   const ttStartEl = document.getElementById("ttStart");
@@ -199,6 +205,8 @@
       rangeLayoutVersion: 2,
       ...(planningLayout ? { planningLayoutVersion: 1, tableTitleWidth, showClosed } : {}),
       colorField,
+      paletteIndex,
+      extraSort,
       labelsVisible,
       compactChildren,
       allowEditing,
@@ -220,6 +228,8 @@
     const { includeViewMode = true } = options;
     zoomMode = s.rangeLayoutVersion === 2 && ZOOMS[s.zoomMode] ? s.zoomMode : "all";
     if (s.colorField) colorField = s.colorField;
+    if (Number.isInteger(s.paletteIndex) && PALETTES[s.paletteIndex]) paletteIndex = s.paletteIndex;
+    extraSort = parseExtraFieldKey(s.extraSort?.field) && ["asc", "desc"].includes(s.extraSort.direction) ? s.extraSort : null;
     if (typeof s.labelsVisible === "boolean") labelsVisible = s.labelsVisible;
     if (typeof s.compactChildren === "boolean") compactChildren = s.compactChildren;
     if (typeof s.allowEditing === "boolean") allowEditing = s.allowEditing;
@@ -417,6 +427,10 @@
 
   function normalizeDate(value) {
     if (!value) return null;
+    if (Array.isArray(value)) {
+      if (!["D", "d"].includes(value[0])) return null;
+      value = value[1];
+    }
     if (value instanceof Date) return new Date(value.getFullYear(), value.getMonth(), value.getDate());
     if (typeof value === "number") {
       const d = new Date(value * 1000);
@@ -570,6 +584,7 @@
     if (value == null) return { label: "", rowId: null, tableId: null };
     if (Array.isArray(value)) {
       if (!value.length) return { label: "", rowId: null, tableId: null };
+      if (value[0] === "R") return { rowId: Number(value[2]), label: String(value[2]), tableId: value[1] };
       if (isGristList(value)) return parseRefValue(value[1]);
       if (Array.isArray(value[0]) || (typeof value[0] === "object" && value[0] !== null)) return parseRefValue(value[0]);
       const rowId = Number(value[0]);
@@ -779,8 +794,34 @@
     return {id:node.source?.rowId ?? node.id,title:node.label,start:HierarchySort.date(node.startDate) ?? (starts.length?Math.min(...starts):null),end:HierarchySort.date(node.endDate) ?? (ends.length?Math.max(...ends):null),priority:node.sortPriority ?? null,manual:node.order ?? node.source?.rowId ?? node.sourceIndex};
   }
   function sortNodes(a, b) {
-    if ((a.level===1)!==(b.level===1)) return a.level===1?-1:1;
-    return HierarchySort.compare(hierarchyDescriptor(a),hierarchyDescriptor(b),hierarchySort[a.level===1?'projects':'children']);
+    if (a.level !== b.level) return a.level - b.level;
+    if (extraSort && extraFieldDefinitionsForLevel(a.level).some(extra => fieldKeyForExtra(extra) === extraSort.field)) {
+      const byExtra = compareExtraValues(a, b, extraSort);
+      if (byExtra) return byExtra;
+    }
+    const scope = a.level === 1 ? "projects" : "children";
+    if (hierarchySort[scope] === "native" && a.source.tableId === currentTableId && b.source.tableId === currentTableId) {
+      const byGrist = (nativeRowOrder.get(a.source.rowId) ?? Infinity) - (nativeRowOrder.get(b.source.rowId) ?? Infinity);
+      if (byGrist) return byGrist;
+    }
+    return HierarchySort.compare(hierarchyDescriptor(a), hierarchyDescriptor(b),
+      hierarchySort[scope] === "native" ? (scope === "projects" ? "title" : "end") : hierarchySort[scope]);
+  }
+
+  function compareExtraValues(a, b, { field, direction }) {
+    const value = node => {
+      const type = baseGristType(sourceColumnMeta(node, field)?.type);
+      const raw = rawValueForField(node, field);
+      if (raw == null || raw === "") return null;
+      if (type === "Date" || type === "DateTime") return HierarchySort.date(Array.isArray(raw) ? raw[1] : raw);
+      if (type === "Numeric" || type === "Int" || type === "Bool") return Number(raw);
+      return fieldDisplayValue(node, field) || null;
+    };
+    const left = value(a), right = value(b);
+    if (left == null || right == null) return Number(left == null) - Number(right == null);
+    const compared = typeof left === "number" && typeof right === "number" ? left - right :
+      String(left).localeCompare(String(right), "fr", { numeric: true, sensitivity: "base" });
+    return direction === "asc" ? compared : -compared;
   }
 
   function sourceOrderComparison(a, b) {
@@ -831,8 +872,7 @@
 
   function statusAvailable(node) {
     if (!planningLayout || !statuses || showClosed) return true;
-    const raw = node.fieldRawValues ? node.fieldRawValues.status : node.status;
-    return (node.statusInfo?.category || statuses.classify(raw)) === "open" || node.children.some(statusAvailable);
+    return (node.statusCategory || "open") === "open" || node.children.some(statusAvailable);
   }
 
   function scopedTimelineNodes() {
@@ -1036,16 +1076,19 @@
   }
 
   function getColorForNode(node) {
-    if (colorField === "level") return node.level === 1 ? "#4f46e5" : node.level === 2 ? "#0ea5e9" : "#10b981";
+    const colors = PALETTES[paletteIndex].colors;
+    if (colorField === "level") return colors[node.level % colors.length];
     if (colorField === "status") {
-      if (node.statusInfo?.color) return node.statusInfo.color;
-      const s = String(node.status || "").trim().toLowerCase();
-      if (["fait", "terminé", "termine", "done", "clos", "clôturé", "cloture"].includes(s)) return planningLayout ? "#07856f" : "#10b981";
-      if (["en cours", "ongoing", "started"].includes(s)) return planningLayout ? "#5145cd" : "#3b82f6";
-      if (["bloqué", "bloque", "blocked"].includes(s)) return planningLayout ? "#b43d54" : "#ef4444";
-      if (["à faire", "a faire", "todo", "non démarré", "non demarre"].includes(s)) return "#64748b";
+      if (paletteIndex === 0 && node.statusInfo?.color) return node.statusInfo.color;
+      const status = String(node.status || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+      const category = node.statusInfo?.category || statuses.classify(status);
+      if (category === "done") return colors[0];
+      if (category === "cancelled") return colors.at(-1);
+      if (["en cours", "ongoing", "started"].includes(status)) return colors[1];
+      if (["en attente", "bloque", "blocked"].includes(status)) return colors[2];
+      if (!status || ["a faire", "todo", "non demarre"].includes(status)) return colors[3];
     }
-    return PALETTE[hashStringToInt(colorValue(node)) % PALETTE.length];
+    return colors[hashStringToInt(colorValue(node)) % colors.length];
   }
 
   function buildHeaders() {
@@ -1138,6 +1181,7 @@
   }
 
   function renderTaskList() {
+    const showLevels = configuredLevels().length > 1;
     const tracks = buildTracks();
     taskListEl.innerHTML = "";
     taskCountEl.textContent = `${scopedTimelineNodes().length} élément(s)`;
@@ -1187,7 +1231,7 @@
       info.appendChild(main);
       info.appendChild(meta);
       row.appendChild(toggle);
-      if (planningLayout) {
+      if (showLevels) {
         const tier = document.createElement("span");
         tier.className = "table-level-label";
         tier.textContent = `N${node.level}`;
@@ -1303,13 +1347,17 @@
         if (!tableId || !colId || colId.startsWith("gristHelper_")) continue;
         const widgetOptions = parseWidgetOptions(col.widgetOptions);
         const type = String(col.type || "");
-        const visibleCol = col.visibleCol != null ? colIdByRecordId.get(Number(col.visibleCol)) : null;
+        const visibleCol = colIdByRecordId.get(Number(col.visibleCol));
+        const displayCol = colIdByRecordId.get(Number(col.displayCol));
+        const refTableId = refTableIdFromType(type);
         sourceColumnMetaCache.set(metadataKey(tableId, colId), {
           tableId,
           colId,
           type,
-          refTableId: refTableIdFromType(type),
-          visibleColId: visibleCol?.colId || widgetOptions.visibleCol || widgetOptions.displayCol || null,
+          refTableId,
+          visibleColId: visibleCol?.tableId === refTableId ? visibleCol.colId :
+            widgetOptions.visibleCol || (col.visibleCol === 0 ? "id" : null),
+          displayColId: displayCol?.tableId === tableId && displayCol.colId !== colId ? displayCol.colId : null,
           typeLabel: friendlyFieldType(type),
           choices: normalizeChoices(widgetOptions),
           label: col.label || colId,
@@ -1366,7 +1414,8 @@
   function directNodeFromRow(row, level, cfg, sourceIndex) {
     const rowId = rowIdFromGristRow(row);
     if (rowId == null) return null;
-    const label = String(directFieldValue(row, cfg, "name") || row.Name || row.name || row.id || "").trim();
+    const display = col => displaySourceField(row, sourceColumnMetaCache.get(metadataKey(cfg.tableId, col)), col);
+    const label = String(display(cfg.nameCol) || row.Name || row.name || row.id || "").trim();
     const startDate = normalizeDate(directFieldValue(row, cfg, "start"));
     const endDate = normalizeDate(directFieldValue(row, cfg, "end"));
     const source = {
@@ -1401,10 +1450,11 @@
     node.explicitDates = !!(startDate || endDate);
     const rawStatus = directFieldValue(row, cfg, "status");
     const statusColumn = sourceColumnMetaCache.get(metadataKey(cfg.tableId, cfg.statusCol));
-    node.statusInfo = statusCatalogs.get(statuses?.findTable(statusColumn))?.get(Number(rawStatus));
-    node.status = node.statusInfo?.label || String(rawStatus || "");
+    node.statusInfo = statusCatalogs.get(statuses?.findTable(statusColumn))?.get(parseRefValue(rawStatus).rowId);
+    node.status = display(cfg.statusCol);
+    node.statusCategory = node.statusInfo?.category || statuses.classify(node.status);
     const responsibleRaw = directFieldValue(row, cfg, "responsible");
-    node.responsible = displayValueForField(responsibleRaw);
+    node.responsible = display(cfg.responsibleCol);
     node.progress = parseProgress(directFieldValue(row, cfg, "progress"), cfg.progressBaseOne);
     node.fieldRawValues = {
       name: directFieldValue(row, cfg, "name"),
@@ -1417,7 +1467,7 @@
       if (!extra?.id || !extra.colId) continue;
       const raw = row?.[extra.colId];
       const fieldKey = fieldKeyForExtra(extra);
-      node.extraFields[extra.id] = { ...extra, raw, value: displayValueForField(raw) };
+      node.extraFields[extra.id] = { ...extra, raw, value: display(extra.colId) };
       node.fieldRawValues[fieldKey] = raw;
     }
     node.rawRows = [rowId];
@@ -1524,7 +1574,6 @@
 
   function constrainedDirectTree(roots, nodes, levelNodes) {
     const constrainedNodeIds = new Set();
-    const selectedContextNodeIds = new Set();
     let hasConstrainedLevel = false;
 
     for (const current of levelNodes.values()) {
@@ -1534,13 +1583,11 @@
       for (const placements of current.byRowId.values()) {
         for (const node of placements) {
           constrainedNodeIds.add(node.id);
-          selectedContextNodeIds.add(node.id);
-          if (node.parentId) selectedContextNodeIds.add(node.parentId);
         }
       }
     }
     if (!hasConstrainedLevel) return { roots, nodes };
-    if (!constrainedNodeIds.size && !selectedContextNodeIds.size) return { roots: [], nodes: new Map() };
+    if (!constrainedNodeIds.size) return { roots: [], nodes: new Map() };
 
     const visibleIds = new Set();
     const descendantVisits = new Set();
@@ -1560,12 +1607,8 @@
 
     for (const nodeId of constrainedNodeIds) {
       const node = nodes.get(nodeId);
-      if (node) node.isLinkedSelection = true;
-    }
-
-    for (const nodeId of selectedContextNodeIds) {
-      const node = nodes.get(nodeId);
       if (!node) continue;
+      node.isLinkedSelection = true;
       includeAncestors(node);
       includeDescendants(node);
     }
@@ -1660,6 +1703,8 @@
       return finalizeDirectVisibleTree(constrained.roots, constrained.nodes);
     }
 
+    await loadMappedReferences();
+    if (signature !== directMappingSignature()) return null;
     statusCatalogs.clear();
     if (planningLayout && statuses) {
       const columns = [...sourceColumnMetaCache.values()];
@@ -1670,10 +1715,8 @@
         const fields = columns.filter(col => col.tableId === table);
         if (!statuses.build(fields, [])) return;
         try {
-          const catalog = statuses.build(fields, await fetchDirectTableRows(table, request));
+          const catalog = statuses.build(fields, await fetchDirectTableRows(table));
           statusCatalogs.set(table, catalog);
-          for (const column of columns.filter(col => col.refTableId === table))
-            refOptionsCache.set(refOptionsKey(column), [...catalog].map(([id, entry]) => ({ value: String(id), label: entry.label })));
         } catch { /* Missing reference data keeps the source rows visible. */ }
       }));
     }
@@ -1685,7 +1728,7 @@
     let sourceIndex = 0;
 
     for (const { level, cfg } of configuredLevels()) {
-      const { rows, sourceRows, isConstrained } = await directRowsForLevel(cfg, request);
+      const { rows, sourceRows, isConstrained } = await directRowsForLevel(cfg);
       const current = { rows: sourceRows, byRowId: new Map(), cfg, isConstrained: false };
       levelNodes.set(level, current);
       if (isConstrained) {
@@ -1837,19 +1880,10 @@
 
   function fieldDisplayValue(node, field) {
     const extra = extraFieldConfigForNode(node, field);
-    if (extra) {
-      const meta = sourceColumnMeta(node, field);
-      if (meta?.refTableId && extra.raw != null && refOptionsCache.has(refOptionsKey(meta))) return labelForRefValue(meta, extra.raw) || extra.value || "";
-      return extra.value || "";
-    }
+    if (extra) return extra.value;
     if (field === "name") return node.label || "";
     if (field === "status") return node.status || "";
-    if (field === "responsible") {
-      const meta = sourceColumnMeta(node, field);
-      const raw = node.fieldRawValues?.responsible;
-      if (meta?.refTableId && raw != null && refOptionsCache.has(refOptionsKey(meta))) return labelForRefValue(meta, raw) || node.responsible || "";
-      return node.responsible || "";
-    }
+    if (field === "responsible") return node.responsible || "";
     if (field === "progress") return node.progress == null ? "" : Number(node.progress.toFixed(10));
     if (field === "start") return formatDate(node.startDate || node.milestoneDate || node.aggStart);
     if (field === "end") return formatDate(node.endDate || node.aggEnd || node.milestoneDate);
@@ -1875,7 +1909,7 @@
       .map((row) => {
         const sourceCol = fieldSourceColumn(node, row.field);
         const meta = sourceColumnMeta(node, row.field);
-        return { ...row, sourceCol, meta, editable: row.editable && !!meta && !meta.isFormula };
+        return { ...row, sourceCol, meta, editable: row.editable && !!meta && !meta.isFormula && (!meta.refTableId || referenceRows.has(meta.refTableId)) };
       })
       .filter((row) => row.field === "name" || row.value || row.editable);
   }
@@ -1908,61 +1942,99 @@
     return `${meta?.tableId || ""}.${meta?.colId || ""}`;
   }
 
-  function chooseRefLabelColumn(rows, meta) {
-    if (meta?.visibleColId) return meta.visibleColId;
-    const preferred = ["Name", "name", "Title", "title", "Nom", "nom"];
-    for (const col of preferred) {
-      if (rows.some((row) => row && row[col] != null && String(row[col]).trim())) return col;
+  function referenceValues(meta, raw) {
+    if (baseGristType(meta?.type) !== "RefList") return [raw];
+    if (!Array.isArray(raw)) return raw == null ? [] : [raw];
+    if (raw[0] === "r") return raw[2] || [];
+    return isGristList(raw) ? raw.slice(1) : raw;
+  }
+
+  function displayGristValue(raw) {
+    if (Array.isArray(raw) && ["E", "C", "U"].includes(raw[0])) return "";
+    if (Array.isArray(raw) && ["D", "d"].includes(raw[0])) return formatDate(normalizeDate(raw));
+    return displayValueForField(raw);
+  }
+
+  function displaySourceField(row, meta, col = meta?.colId, path = new Set()) {
+    const raw = row?.[col];
+    const type = baseGristType(meta?.type);
+    if (type === "Date") return formatDate(normalizeDate(raw));
+    if (type === "DateTime") {
+      const timestamp = HierarchySort.date(Array.isArray(raw) ? raw[1] : raw);
+      return timestamp == null ? "" : new Date(timestamp).toLocaleString("fr-FR");
     }
-    const sample = rows.find(Boolean) || {};
-    return Object.keys(sample).find((col) => col !== "id" && col !== "Id" && col !== "ID") || "id";
+    if (!meta?.refTableId) return displayGristValue(raw);
+    if (Array.isArray(raw) && ["E", "C", "U"].includes(raw[0])) return "";
+    if (meta.displayColId && Object.hasOwn(row, meta.displayColId)) {
+      const shown = row[meta.displayColId];
+      if (!Array.isArray(shown) || !["E", "C", "U"].includes(shown[0])) return displayGristValue(shown);
+    }
+    return referenceValues(meta, raw)
+      .map(parseRefValue)
+      .filter(ref => ref.rowId !== 0 && ref.label)
+      .map(ref => ref.rowId == null ? ref.label : referenceLabel(meta, ref.rowId, path) ?? ref.label)
+      .join(", ");
   }
 
-  async function loadRefOptions(meta) {
-    const refTableId = meta?.refTableId;
-    if (!refTableId) return [];
+  function referenceLabel(meta, id, path = new Set()) {
     const key = refOptionsKey(meta);
-    if (refOptionsCache.has(key)) return refOptionsCache.get(key);
-    const rows = rowsFromGristTable(await grist.docApi.fetchTable(refTableId));
-    const labelCol = chooseRefLabelColumn(rows, meta);
-    const options = rows.map((row) => {
-      const id = Number(row.id ?? row.Id ?? row.ID);
-      if (!Number.isFinite(id)) return null;
-      const rawLabel = row[labelCol] ?? row.Name ?? row.name ?? row.Title ?? row.title ?? id;
-      const label = displayValueForField(rawLabel) || String(id);
-      return { value: String(id), label };
-    }).filter(Boolean).sort((a, b) => a.label.localeCompare(b.label, "fr"));
-    refOptionsCache.set(key, options);
-    return options;
+    if (path.has(key)) return String(id);
+    const row = referenceRows.get(meta.refTableId)?.get(id);
+    if (!row) return null;
+    const labelCol = meta.visibleColId ||
+      ["Name", "name", "Title", "title", "Nom", "nom", "Titre", "Libelle"].find(col => Object.hasOwn(row, col)) || "id";
+    const column = sourceColumnMetaCache.get(metadataKey(meta.refTableId, labelCol));
+    return displaySourceField(row, column, labelCol, new Set([...path, key]));
   }
 
-  function scheduleRefOptionsRefresh(node) {
-    const rows = editableTooltipRows(node).filter((row) => {
-      const baseType = baseGristType(row.meta?.type);
-      return (baseType === "Ref" || baseType === "RefList") && row.meta?.refTableId && !refOptionsCache.has(refOptionsKey(row.meta));
-    });
-    if (!rows.length) return;
-    Promise.all(rows.map((row) => loadRefOptions(row.meta)))
-      .then(() => {
-        if (tooltipState.nodeId === node.id && tooltipEl?.classList.contains("visible")) {
-          tooltipState.forceRefresh = true;
-          refreshActiveTooltip();
-        }
-      })
-      .catch((err) => console.warn("Impossible de charger les options de référence :", err));
+  async function loadMappedReferences() {
+    referenceRows.clear();
+    refOptionsCache.clear();
+    const columns = configuredLevels().flatMap(({ cfg }) =>
+      [cfg.nameCol, cfg.statusCol, cfg.responsibleCol, ...cfg.extraFields.map(extra => extra.colId)]
+        .map(col => sourceColumnMetaCache.get(metadataKey(cfg.tableId, col))));
+    const visited = new Set();
+    while (columns.length) {
+      const targets = new Set();
+      for (const column of columns.splice(0)) {
+        if (!column?.refTableId || visited.has(refOptionsKey(column))) continue;
+        visited.add(refOptionsKey(column));
+        if (!referenceRows.has(column.refTableId)) targets.add(column.refTableId);
+        if (column.visibleColId) columns.push(sourceColumnMetaCache.get(metadataKey(column.refTableId, column.visibleColId)));
+      }
+      await Promise.all([...targets].map(async table => {
+        try {
+          const rows = await fetchDirectTableRows(table);
+          referenceRows.set(table, new Map(rows.map(row => [rowIdFromGristRow(row), row])));
+        } catch { /* The display column may still be available in the source row. */ }
+      }));
+    }
   }
 
-  function selectedRefValues(raw, multiple) {
-    const refs = multiple ? parseRefValues(raw) : [parseRefValue(raw)];
-    const ids = refs.map((ref) => ref.rowId).filter((id) => id != null).map(String);
-    if (ids.length) return ids;
-    return selectedChoiceValues(raw, multiple);
+  function loadRefOptions(meta) {
+    const key = refOptionsKey(meta);
+    if (!refOptionsCache.has(key)) {
+      const catalog = statusCatalogs.get(meta.refTableId);
+      const statusOrder = new Map([...(catalog?.keys() || [])].map((id, index) => [String(id), index]));
+      const options = [...(referenceRows.get(meta.refTableId)?.keys() || [])]
+        .filter(id => id > 0)
+        .map(id => ({ value: String(id), label: referenceLabel(meta, id) || String(id) }))
+        .sort((a, b) => (statusOrder.get(a.value) ?? Infinity) - (statusOrder.get(b.value) ?? Infinity)
+          || a.label.localeCompare(b.label, "fr", { numeric: true }));
+      refOptionsCache.set(key, options);
+    }
+    return refOptionsCache.get(key);
+  }
+
+  function selectedRefValues(raw, meta) {
+    return referenceValues(meta, raw).map(parseRefValue)
+      .filter(ref => ref.rowId > 0).map(ref => String(ref.rowId));
   }
 
   function buildRefInput(row, raw) {
     const multiple = baseGristType(row.meta?.type) === "RefList";
-    const selected = selectedRefValues(raw, multiple);
-    const options = refOptionsCache.get(refOptionsKey(row.meta)) || [];
+    const selected = selectedRefValues(raw, row.meta);
+    const options = loadRefOptions(row.meta);
     const optionHtml = options.map((option) => {
       const isSelected = selected.includes(option.value);
       return `<option value="${escapeHtml(option.value)}" ${isSelected ? "selected" : ""}>${escapeHtml(option.label)}</option>`;
@@ -2046,7 +2118,6 @@
     if(touchEditorPinned && tooltipState.nodeId && (tooltipState.nodeId!==node.id || !tooltipState.forceRefresh))return;
     cancelTooltipHide();
     scheduleTooltipMetadataRefresh(node);
-    scheduleRefOptionsRefresh(node);
     const sameVisibleNode = tooltipState.nodeId === node.id && tooltipEl.classList.contains("visible");
     if (sameVisibleNode && !tooltipState.forceRefresh) return;
     tooltipState.forceRefresh = false;
@@ -2608,21 +2679,13 @@
     refreshTimelineRange();
   }
 
-  function labelForRefValue(meta, value) {
-    const options = refOptionsCache.get(refOptionsKey(meta)) || [];
-    const byValue = new Map(options.map((option) => [option.value, option.label]));
-    const values = Array.isArray(value) ? value : splitListValue(value);
-    const labels = values.map((item) => byValue.get(String(item)) || parseRefValue(item).label).filter(Boolean);
-    return labels.join(", ");
-  }
-
   function applyLocalTooltipValue(node, field, value) {
     node.fieldRawValues = { ...(node.fieldRawValues || {}), [field]: value };
     if (field === "name") node.label = displayValueForField(value) || node.label;
     else if (field === "status") node.status = displayValueForField(value);
     else if (field === "responsible") {
       const meta = sourceColumnMeta(node, field);
-      node.responsible = (meta?.refTableId ? labelForRefValue(meta, value) : displayValueForField(value)) || "";
+      node.responsible = displaySourceField({ [meta?.colId]: value }, meta);
     } else if (field === "progress") node.progress = parseProgress(value, node.source.progressBaseOne);
   }
 
@@ -2787,6 +2850,8 @@
       tableToolbarActionsEl.hidden = !showTable;
       zoomControlsEl.closest(".timeline-toolbar").hidden = !showTimeline;
       for (const control of [toggleLabelsBtn, colorFieldSelect.parentElement]) control.hidden = !showTimeline;
+      paletteButton.title = PALETTES[paletteIndex].name;
+      paletteButton.setAttribute("aria-label", `Palette suivante. Palette actuelle : ${paletteButton.title}`);
       toggleLabelsBtn.textContent = labelsVisible ? "Masquer les libellés" : "Afficher les libellés";
       const hasChildren = configuredLevels().length > 1;
       expandAllBtn.hidden = !hasChildren || !showTimeline || alignedLayout();
@@ -2928,7 +2993,7 @@
     tableVisibleFields = sanitizeTableVisibleFields(tableVisibleFields);
     const selected = new Set(tableVisibleFields);
     const options = fields.map((field) => {
-      const suffix = field.level ? ` (N${field.level})` : "";
+      const suffix = field.level && configuredLevels().length > 1 ? ` (N${field.level})` : "";
       const checked = selected.has(field.field) ? "checked" : "";
       return `<label class="table-field-option" role="menuitemcheckbox" aria-checked="${checked ? "true" : "false"}"><input type="checkbox" value="${escapeHtml(field.field)}" ${checked}>${escapeHtml(field.label + suffix)}</label>`;
     }).join("");
@@ -2980,7 +3045,14 @@
     const handle = planningLayout && col.field === "name"
       ? `<span class="table-title-resize" role="separator" tabindex="0" aria-label="Largeur de la colonne titre" aria-orientation="vertical" aria-valuemin="${TABLE_TITLE_WIDTH.min}" aria-valuemax="${TABLE_TITLE_WIDTH.max}" aria-valuenow="${tableTitleWidth}" title="Redimensionner la colonne titre"></span>` : "";
     const sizing = planningLayout ? (handle ? ' class="table-title-cell"' : "") : ` style="width:${col.width}"`;
-    return `<th${sizing}><div class="table-header-cell"><span>${escapeHtml(col.label)}</span>${renderTableHeaderFilter(col)}</div>${handle}</th>`;
+    const direction = extraSort?.field === col.field ? extraSort.direction : null;
+    const sortable = !!parseExtraFieldKey(col.field);
+    const sortState = direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none";
+    const sortLabel = direction === "asc" ? "Tri décroissant" : direction === "desc" ? "Rétablir l’ordre" : "Tri croissant";
+    const title = sortable
+      ? `<button type="button" class="table-sort-button" data-sort-extra="${escapeHtml(col.field)}" title="${sortLabel}" aria-label="${sortLabel} · ${escapeHtml(col.label)}">${escapeHtml(col.label)} <span aria-hidden="true">${direction === "asc" ? "↑" : direction === "desc" ? "↓" : "↕"}</span></button>`
+      : `<span>${escapeHtml(col.label)}</span>`;
+    return `<th${sizing}${sortable ? ` aria-sort="${sortState}"` : ""}><div class="table-header-cell">${title}${renderTableHeaderFilter(col)}</div>${handle}</th>`;
   }
 
   function visibleTableFieldDefs() {
@@ -2993,26 +3065,10 @@
 
   function tableFieldEditable(node, field) {
     if (!tableAllowEditing) return false;
-    if (!fieldSourceColumn(node, field)) return false;
+    const meta = sourceColumnMeta(node, field);
+    if (!meta || meta.isFormula || (meta.refTableId && !referenceRows.has(meta.refTableId))) return false;
     if (field === "end" && !node.source.endCol) return false;
     return true;
-  }
-
-  function scheduleTableReferenceRefresh(nodes) {
-    const metas = [];
-    for (const node of nodes) {
-      for (const field of ["responsible", "status", "name", ...Object.keys(node.extraFields || {}).map((id) => `extra:${id}`)]) {
-        const meta = sourceColumnMeta(node, field);
-        const baseType = baseGristType(meta?.type);
-        if ((baseType === "Ref" || baseType === "RefList") && meta?.refTableId && !refOptionsCache.has(refOptionsKey(meta))) {
-          metas.push(meta);
-        }
-      }
-    }
-    if (!metas.length) return;
-    Promise.all(metas.map(loadRefOptions))
-      .then(() => { renderTableView(); })
-      .catch((err) => console.warn("Impossible de charger les options de référence de la table :", err));
   }
 
   function buildTableInput(node, field) {
@@ -3035,10 +3091,10 @@
       const empty = multiple ? "" : `<option value="" ${selected.length ? "" : "selected"}>—</option>`;
       return `<select ${baseAttrs} ${multiple ? "multiple" : ""}>${empty}${options}</select>`;
     }
-    if ((baseType === "Ref" || baseType === "RefList") && meta?.refTableId && refOptionsCache.has(refOptionsKey(meta))) {
+    if (meta?.refTableId) {
       const multiple = baseType === "RefList";
-      const selected = selectedRefValues(raw, multiple);
-      const options = (refOptionsCache.get(refOptionsKey(meta)) || []).map((option) => `<option value="${escapeHtml(option.value)}" ${selected.includes(option.value) ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("");
+      const selected = selectedRefValues(raw, meta);
+      const options = loadRefOptions(meta).map((option) => `<option value="${escapeHtml(option.value)}" ${selected.includes(option.value) ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("");
       const empty = multiple ? "" : `<option value="" ${selected.length ? "" : "selected"}>—</option>`;
       return `<select ${baseAttrs} ${multiple ? "multiple" : ""}>${empty}${options}</select>`;
     }
@@ -3064,7 +3120,6 @@
       hierarchyTableWrapEl.innerHTML = '<div class="table-empty">Aucun élément à afficher.</div>';
       return;
     }
-    scheduleTableReferenceRefresh(rows);
     tableColumnFilters = sanitizeTableColumnFilters(tableColumnFilters);
     const tableFields = visibleTableFieldDefs();
     const levelCount = configuredLevels().length;
@@ -3073,9 +3128,9 @@
     const body = rows.map((node) => {
       const color = getColorForNode(node);
       const pad = planningLayout ? 6 + (node.level - 1) * 6 : 10 + (node.level - 1) * 24;
-      const tier = planningLayout
+      const tier = levelCount > 1
         ? `<span class="table-level-label" title="${escapeHtml(levelLabel(node.level))}" aria-label="${escapeHtml(levelLabel(node.level))}">N${node.level}</span>`
-        : `<span class="table-level-label">N${node.level}</span>`;
+        : "";
       const toggle = `<button type="button" class="table-expander" data-table-toggle="${escapeHtml(node.id)}" ${node.children.length ? `aria-expanded="${isNodeExpanded(node, tableExpansion())}" aria-label="${isNodeExpanded(node, tableExpansion()) ? "Plier" : "Déplier"} ${escapeHtml(node.label)}"` : "disabled"}>${node.children.length ? (isNodeExpanded(node, tableExpansion()) ? "▾" : "▸") : ""}</button>`;
       const cells = tableFields.map((col, index) => {
         if (col.field === "name") {
@@ -3302,6 +3357,17 @@
     if (planningLayout) bindTitleColumnResize();
 
     hierarchyTableWrapEl?.addEventListener("click", async (e) => {
+      const sortButton = e.target.closest("[data-sort-extra]");
+      if (sortButton) {
+        const field = sortButton.dataset.sortExtra;
+        const direction = extraSort?.field === field ? extraSort.direction : null;
+        extraSort = direction === "desc" ? null : { field, direction: direction === "asc" ? "desc" : "asc" };
+        refreshTimelineRange();
+        render();
+        saveState();
+        hierarchyTableWrapEl.querySelector(`[data-sort-extra="${CSS.escape(field)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
       const filterToggle = e.target.closest("[data-table-filter-toggle]");
       if (filterToggle) {
         e.stopPropagation();
@@ -3565,12 +3631,6 @@
       const row = e.target.closest(".tooltip-edit-row.editable");
       if (!row || !allowEditing) return;
       const field = row.dataset.field;
-      const rowInfo = editableTooltipRows(node).find((info) => info.field === field);
-      const baseType = baseGristType(rowInfo?.meta?.type);
-      if ((baseType === "Ref" || baseType === "RefList") && rowInfo?.meta?.refTableId) {
-        try { await loadRefOptions(rowInfo.meta); }
-        catch (err) { console.warn("Impossible de charger les options de référence :", err); }
-      }
       tooltipState.editingField = field;
       tooltipState.draftValue = null;
       refreshActiveTooltip();
@@ -3639,7 +3699,11 @@
     renderTimelinePane();
   });
   toggleDateEditBtn.addEventListener("click", toggleEditing);
-  document.getElementById("timelineRefresh")?.addEventListener("click", () => scheduleDirectMappingRefresh("write"));
+  function reloadMappingData() {
+    sourceColumnMetaPromise = null;
+    return scheduleDirectMappingRefresh("write");
+  }
+  document.getElementById("timelineRefresh")?.addEventListener("click", reloadMappingData);
   tableToggleEditBtn?.addEventListener("click", () => {
     tableAllowEditing = !tableAllowEditing;
     saveState();
@@ -3649,6 +3713,9 @@
   });
   for(const [id,scope] of [['projectSortSelect','projects'],['timelineDateSortSelect','children']])document.getElementById(id)?.addEventListener('change',async(event)=>{
     hierarchySort={...hierarchySort,[scope]:event.target.value};flatTracks=[];
+    extraSort = null;
+    saveState();
+    refreshTimelineRange();
     if (planningDisplay) planningDisplay.open = false;
     render();
     try {await grist.setOption(HierarchySort.key,hierarchySort);}catch(error){showToast(error.message,'error');}
@@ -3669,6 +3736,11 @@
     if (planningDisplay) planningDisplay.open = false;
     saveState();
     render();
+  });
+  paletteButton.addEventListener("click", () => {
+    paletteIndex = (paletteIndex + 1) % PALETTES.length;
+    render();
+    saveState();
   });
   tableFieldSelectBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -3879,7 +3951,10 @@
         showToast("Mapping interne réinitialisé", "success");
         return;
       }
-      if (e.target.closest("#reloadDirectMappingBtn")) await scheduleDirectMappingRefresh("write");
+      if (e.target.closest("#reloadDirectMappingBtn")) {
+        await reloadMappingData();
+        renderDirectMappingPanel();
+      }
     });
   }
 
@@ -3924,14 +3999,19 @@
     render();
   });
 
+  let latestRecordsEvent = 0;
   grist.onRecords(async function (records) {
+    const eventId = ++latestRecordsEvent;
     setDebugStatus(`onRecords reçu: ${records ? records.length : 0} ligne(s)`);
-    currentViewRecords = Array.isArray(records) ? records : [];
+    let tableId = null;
     try {
-      currentTableId = await grist.selectedTable.getTableId();
-    } catch (e) {
-      currentTableId = null;
-    }
+      tableId = await grist.selectedTable.getTableId();
+    } catch { /* The widget can still load its configured tables. */ }
+    if (eventId !== latestRecordsEvent) return;
+    currentTableId = tableId;
+    currentViewRecords = Array.isArray(records) ? records : [];
+    // Grist delivers the visible records in view order, separately from the source tables.
+    nativeRowOrder = new Map(currentViewRecords.map((record, index) => [rowIdFromGristRow(record), index]));
     setDebugAction("Rafraîchissement suite à onRecords: " + (currentTableId || "table inconnue"));
 
     const refetchSelectedTable = directSourceTableIds().includes(currentTableId)
@@ -3953,5 +4033,5 @@
     setDebugStatus("Mapping interne à configurer");
     render();
     refreshTableInfo();
-  });
+  }, { keepEncoded: true, expandRefs: false, includeColumns: "normal", cellFormat: "normal" });
 })();

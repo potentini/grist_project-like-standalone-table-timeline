@@ -48,6 +48,8 @@
 .planning-panes #hierarchyTableWrap { margin: 0; border-radius: 6px; box-shadow: none; height: 100%; }
 body[data-planning-mode="table"] #tableView { flex: 1; }
 .hierarchy-table th { text-transform: none; letter-spacing: normal; }
+.table-sort-button { border: 0; background: transparent; padding: 3px 4px; color: inherit; font: inherit; cursor: pointer; }
+.table-sort-button:is(:hover, :focus-visible) { color: var(--primary); background: #edf1ff; }
 .hierarchy-table :is(th,td) { border-inline-end: 0; }
 .gantt-body .grid-row.selected { background: #4338ca12; }
 .gantt-bar { box-shadow: none; }

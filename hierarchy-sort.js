@@ -1,6 +1,7 @@
 /* One sibling comparator shared by tracking, table and timeline. */
 window.HierarchySort = (() => {
   const options = [
+    ["native", "Ordre Grist"],
     ["end", "Date de fin"],
     ["start", "Date de début"],
     ["priority", "Priorité"],
@@ -10,10 +11,10 @@ window.HierarchySort = (() => {
   const normalize = (value) => ({
     projects: options.some(([k]) => k === value?.projects)
       ? value.projects
-      : "title",
+      : "native",
     children: options.some(([k]) => k === value?.children)
       ? value.children
-      : "end",
+      : "native",
   });
   const date = (value) => {
     if (value == null || value === "") return null;
